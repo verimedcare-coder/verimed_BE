@@ -1702,9 +1702,10 @@ def _send_appointment_request_email(appointment):
     from django.core.mail import EmailMessage
     from django.conf import settings
 
+    effective_patient = appointment.patient
     effective_sponsor = (
         appointment.sponsor
-        or getattr(appointment.patient, "sponsor", None)
+        or getattr(effective_patient, "sponsor", None)
     )
     sponsor_user = getattr(effective_sponsor, "user", None)
     sponsoremail = (getattr(sponsor_user, "email", None) or "").strip()
@@ -1713,9 +1714,34 @@ def _send_appointment_request_email(appointment):
         or (getattr(sponsor_user, "username", None) or "").strip()
         or "Valued Family Member"
     )
+    patientname = (getattr(effective_patient, "patient_name", None) or "").strip()
+    service_name = (
+        (getattr(appointment, "appointment_type", None) or "").strip()
+        or (getattr(getattr(appointment, "dep", None), "dep_name", None) or "").strip()
+    )
 
     if not sponsoremail:
         return False, "Sponsor email address is missing."
+
+    patient_phrase = (
+        f" for <strong>{html_escape(patientname)}</strong>" if patientname else ""
+    )
+    detail_rows = []
+    if patientname:
+        detail_rows.append(
+            f"<strong>Patient / Loved One:</strong> {html_escape(patientname)}"
+        )
+    if service_name:
+        detail_rows.append(
+            f"<strong>Requested Service:</strong> {html_escape(service_name)}"
+        )
+    if isinstance(appointment.preferred_dates, list) and appointment.preferred_dates:
+        dates_text = ", ".join(str(d) for d in appointment.preferred_dates if d)
+        if dates_text:
+            detail_rows.append(
+                f"<strong>Preferred Date(s):</strong> {html_escape(dates_text)}"
+            )
+    details_block = f"<p>{'<br>'.join(detail_rows)}</p>" if detail_rows else ""
 
     subject = "Thank You — Your Appointment Request Is Being Processed"
     message = f"""
@@ -1727,10 +1753,12 @@ def _send_appointment_request_email(appointment):
         </p>
 
         <p>
-            Your appointment request has been received. Our care coordination team is
+            Your appointment request{patient_phrase} has been received. Our care coordination team is
             reviewing your preferred date and time. You will receive a formal
             confirmation shortly.
         </p>
+
+        {details_block}
 
         <p>
             Thank you for choosing a service designed to give aging parents premium care —
@@ -1976,7 +2004,7 @@ def _finalize_paid_appointment_draft(draft_id, session_obj=None):
             service_purchased=True,
         )
         appointment = VerimedBookAppointment.objects.select_related(
-            "sponsor__user", "patient__sponsor__user"
+            "sponsor__user", "patient__sponsor__user", "dep"
         ).get(id=draft_id)
 
         if session_obj is not None:
@@ -2367,11 +2395,39 @@ class VerimedBookAppoinmentCreateUpdate(APIView):
                 if not sponsoremail:
                     return False, "Sponsor email address is missing."
 
+                clean_patient_name = (patientname or "").strip()
+                confirm_details = []
+                if clean_patient_name:
+                    confirm_details.append(
+                        f"<strong>Patient / Loved One:</strong> {html_escape(clean_patient_name)}"
+                    )
+                appt_service = (
+                    (getattr(appointmentobj, "appointment_type", None) or "").strip()
+                    or (departmentname or "").strip()
+                )
+                if appt_service:
+                    confirm_details.append(
+                        f"<strong>Service:</strong> {html_escape(appt_service)}"
+                    )
+                if date:
+                    confirm_details.append(
+                        f"<strong>Scheduled Date:</strong> {html_escape(str(date))}"
+                    )
+                if time:
+                    confirm_details.append(
+                        f"<strong>Scheduled Time:</strong> {html_escape(str(time))}"
+                    )
+                confirm_details_block = (
+                    f"<p>{'<br>'.join(confirm_details)}</p>" if confirm_details else ""
+                )
+
                 subject = "Your appointment is confirmed and updated in your VeriMED Portal."
                 message = f"""
                     <p>Dear <strong>{html_escape(sponsorname)}</strong>,</p>
 
                     <p>Your appointment is confirmed.</p>
+
+                    {confirm_details_block}
 
                     <p>
                         Our healthcare team will complete the service as scheduled, and the clinical
@@ -3080,17 +3136,31 @@ class PatientProfileCreateUpdate(APIView):
                 )
 
                 def send_api_verticalcontact_mail(sponsorname, sponsoremail):
+                    from html import escape as html_escape
+
                     if not sponsoremail:
                         return False
+
+                    enrolled_name = (getattr(patient_profile, "patient_name", None) or "").strip()
+                    reason_text = (getattr(patient_profile, "reason_enrollment", None) or "").strip().lower()
+                    is_loved_one = "loved" in reason_text
+                    care_phrase = "your loved one’s care" if is_loved_one else "your own care"
+                    enrolled_block = (
+                        f"<p><strong>Patient / Loved One:</strong> {html_escape(enrolled_name)}</p>"
+                        if enrolled_name
+                        else ""
+                    )
 
                     subject = "Welcome to VeriMED — Your Premium Care Journey Begins Here"
 
                     message = f"""
-                    <p>Hello <strong>{sponsorname}</strong>,</p>
+                    <p>Hello <strong>{html_escape(sponsorname)}</strong>,</p>
+
+                    {enrolled_block}
 
                     <p>
                         Welcome to VeriMED, Cameroon’s physician-led, nurse-powered home health and
-                        geriatric wellness service. We are honored that you have chosen us for your own care.
+                        geriatric wellness service. We are honored that you have chosen us for {care_phrase}.
                     </p>
 
                     <p>
@@ -4027,12 +4097,25 @@ class DoctorReportsCRUD(APIView):
                 )
 
                 def send_api_verticalcontact_mail(recipient_name):
+                    from html import escape as html_escape
+
                     if not recipient_list:
                         return False
+                    report_patient_name = (
+                        (getattr(doc_reports, "patient_name", None) or "").strip()
+                        or (getattr(patient_obj, "patient_name", None) or "").strip()
+                    )
+                    report_patient_block = (
+                        f"<p><strong>Patient / Loved One:</strong> {html_escape(report_patient_name)}</p>"
+                        if report_patient_name and report_patient_name != "N/A"
+                        else ""
+                    )
                     subject = "Your VeriMED Service Report Will Be Available Soon"
 
                     message = f"""
-                    <p>Hello <strong>{recipient_name}</strong>,</p>
+                    <p>Hello <strong>{html_escape(recipient_name)}</strong>,</p>
+
+                    {report_patient_block}
 
                     <p>
                         Your recent VeriMED service or consultation has been completed.
