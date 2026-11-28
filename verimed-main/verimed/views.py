@@ -1900,34 +1900,61 @@ def _create_appointment_record(resolved, appointment_status_value="Pending", ser
     return appointment
 
 
-def _resolve_frontend_appointments_url(request):
-    from django.conf import settings
+_PUBLIC_SERVICE_KEY_TO_NAME = {
+    "physician_intake": "Comprehensive Physician Intake In Person",
+    "in_home_visit": "In Home Follow Up Physician Visit",
+    "virtual_visit": "Virtual Physician Visit",
+    "nurse_wellness": "Nurse Wellness Check",
+    "rehydration_iv": "Rehydration & IV Fluid Therapy",
+    "infusion_therapy": "Infusion Therapy for Prescribed Medications",
+    "care_management": "Care Management & Navigation",
+    "wellness_coaching": "Wellness Coaching",
+    "diabetes_coaching": "Diabetes Coaching & Chronic Illness Management",
+    "live_in_nurse": "Live-in Family Wellness Nurse",
+}
+
+_CANONICAL_NAME_TO_SERVICE_KEY = {
+    name: key for key, name in _PUBLIC_SERVICE_KEY_TO_NAME.items()
+}
+
+
+def _resolve_allowed_origin(raw_origin, default_origin):
     from urllib.parse import urlparse
 
-    default_base = (
-        getattr(settings, "FRONTEND_DASHBOARD_URL", "https://verimed-fe.vercel.app/")
-        or "https://verimed-fe.vercel.app/"
-    ).rstrip("/")
-    raw_origin = str(request.data.get("frontend_origin") or "").strip().rstrip("/")
-    raw_return_path = str(request.data.get("return_path") or "/appointments").strip() or "/appointments"
-    if not raw_return_path.startswith("/"):
-        raw_return_path = f"/{raw_return_path}"
-
+    default_clean = str(default_origin or "").strip().rstrip("/")
+    origin_clean = str(raw_origin or "").strip().rstrip("/")
     allowed_hosts = {
         "verimed-fe.vercel.app",
         "verimed.care",
+        "www.verimed.care",
         "portal.verimed.care",
         "localhost",
         "127.0.0.1",
     }
-    chosen_base = default_base
-    if raw_origin:
-        parsed = urlparse(raw_origin)
+    if origin_clean:
+        parsed = urlparse(origin_clean)
         hostname = (parsed.hostname or "").lower()
         if parsed.scheme in ("http", "https") and (
-            hostname in allowed_hosts or hostname.endswith(".vercel.app")
+            hostname in allowed_hosts
+            or hostname.endswith(".vercel.app")
+            or hostname.endswith(".verimed.care")
         ):
-            chosen_base = f"{parsed.scheme}://{parsed.netloc}"
+            return f"{parsed.scheme}://{parsed.netloc}"
+    return default_clean
+
+
+def _resolve_frontend_appointments_url(request):
+    from django.conf import settings
+
+    default_base = (
+        getattr(settings, "FRONTEND_DASHBOARD_URL", "https://verimed-fe.vercel.app/")
+        or "https://verimed-fe.vercel.app/"
+    )
+    raw_return_path = str(request.data.get("return_path") or "/appointments").strip() or "/appointments"
+    if not raw_return_path.startswith("/"):
+        raw_return_path = f"/{raw_return_path}"
+
+    chosen_base = _resolve_allowed_origin(request.data.get("frontend_origin"), default_base)
     return f"{chosen_base}{raw_return_path}"
 
 
@@ -5019,6 +5046,140 @@ class CancelAppointmentCheckoutSession(APIView):
             draft_obj.delete()
 
         return Response({"cancelled": True, "deleted": True}, status=status.HTTP_200_OK)
+
+
+class CreatePublicServiceCheckoutSession(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        from urllib.parse import quote
+
+        _, stripe_err = _configure_stripe()
+        if stripe_err:
+            return Response({"error": stripe_err}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+        raw_key = str(request.data.get("service_key") or "").strip()
+        raw_name = str(request.data.get("service_name") or "").strip()
+        lookup_name = _PUBLIC_SERVICE_KEY_TO_NAME.get(raw_key) or raw_name or raw_key
+
+        unit_amount_cents, canonical_service_name = _resolve_appointment_service_pricing(
+            appointment_type=lookup_name
+        )
+        if not unit_amount_cents or unit_amount_cents <= 0:
+            return Response(
+                {"error": "Please select a valid VeriMED billable service."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        resolved_service_key = (
+            raw_key
+            if raw_key in _PUBLIC_SERVICE_KEY_TO_NAME
+            else _CANONICAL_NAME_TO_SERVICE_KEY.get(canonical_service_name, canonical_service_name)
+        )
+        website_origin = _resolve_allowed_origin(
+            request.data.get("frontend_origin"), "https://verimed.care"
+        )
+
+        try:
+            session = stripe.checkout.Session.create(
+                mode="payment",
+                line_items=[
+                    {
+                        "price_data": {
+                            "currency": "usd",
+                            "unit_amount": int(unit_amount_cents),
+                            "product_data": {
+                                "name": canonical_service_name,
+                            },
+                        },
+                        "quantity": 1,
+                    }
+                ],
+                metadata={
+                    "source": "verimed_website",
+                    "service_name": canonical_service_name[:120],
+                    "service_key": resolved_service_key[:64],
+                },
+                success_url=f"{website_origin}/create_user?service={quote(resolved_service_key)}&session_id={{CHECKOUT_SESSION_ID}}",
+                cancel_url=f"{website_origin}/services?payment_cancelled=1&service={quote(resolved_service_key)}",
+            )
+            return Response(
+                {
+                    "checkout_url": _session_field(session, "url"),
+                    "session_id": _session_field(session, "id"),
+                    "service_name": canonical_service_name,
+                    "service_key": resolved_service_key,
+                },
+                status=status.HTTP_200_OK,
+            )
+        except Exception as e:
+            return Response(
+                {"error": f"Unable to create Stripe Checkout session: {str(e)}"},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+
+class VerifyPublicServiceCheckoutSession(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        session_id = str(request.data.get("session_id") or "").strip()
+        if not session_id:
+            return Response({"error": "session_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        _, stripe_err = _configure_stripe()
+        if stripe_err:
+            return Response({"error": stripe_err}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+        try:
+            session = stripe.checkout.Session.retrieve(session_id)
+        except Exception as e:
+            return Response(
+                {"error": f"Failed to verify Stripe Checkout session: {str(e)}"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        payment_status = (_session_field(session, "payment_status") or "").lower()
+        if payment_status != "paid":
+            return Response(
+                {
+                    "paid": False,
+                    "payment_status": payment_status or "unpaid",
+                    "error": "Stripe payment has not been completed yet.",
+                },
+                status=status.HTTP_402_PAYMENT_REQUIRED,
+            )
+
+        metadata = _session_field(session, "metadata") or {}
+        service_name = _session_field(metadata, "service_name") or ""
+        service_key = _session_field(metadata, "service_key") or ""
+        customer_details = _session_field(session, "customer_details") or {}
+        customer_email = (
+            (_session_field(customer_details, "email") or "").strip()
+            or (_session_field(session, "customer_email") or "").strip()
+            or "noreply@verimed.care"
+        )
+        payment_ref = _session_field(session, "payment_intent") or _session_field(session, "id")
+        amount_total = int(_session_field(session, "amount_total") or 0)
+        if payment_ref:
+            Order.objects.get_or_create(
+                payment_intent=str(payment_ref),
+                defaults={
+                    "email": customer_email,
+                    "amount": amount_total,
+                    "status": "paid",
+                },
+            )
+
+        return Response(
+            {
+                "paid": True,
+                "service_name": service_name,
+                "service_key": service_key,
+                "customer_email": customer_email if customer_email != "noreply@verimed.care" else "",
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 def success(request):

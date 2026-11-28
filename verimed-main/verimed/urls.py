@@ -1,7 +1,7 @@
 from django.urls import path
 # from .views import*
 from . import views
-from .views import VerimedCountrycode,VerimedDepartmentCreateUpdate,VerimedBookAppoinmentCreateUpdate,AppoinmentStatusChoices,VB_PatientAppoinment_List,VB_DoctorAppoinment_List,VB_SponsorAppoinment_List,UserCreate,UserUpdate,UserDelete,UserLogin,UserLogout,SponsorProfileList,PatientProfileList,DoctorProfileList,CareTakerProfileList,UserChoices,UserSignup,UserEmailVerify,UserView,DoctorProfileUpdate,PatientProfileCreateUpdate,SponsorProfileUpdate,CaretakerProfileUpdate,DoctorReportsCRUD,SponsoridPatientProfileList,ContactUsC,ContactUsRD,SponsoridPatientProfileDelete,KetnyproductionCheckC,KetnyproductionCheckRD,UserUpdateUser,CreateAppointmentCheckoutSession,VerifyAppointmentCheckoutSession,CancelAppointmentCheckoutSession
+from .views import VerimedCountrycode,VerimedDepartmentCreateUpdate,VerimedBookAppoinmentCreateUpdate,AppoinmentStatusChoices,VB_PatientAppoinment_List,VB_DoctorAppoinment_List,VB_SponsorAppoinment_List,UserCreate,UserUpdate,UserDelete,UserLogin,UserLogout,SponsorProfileList,PatientProfileList,DoctorProfileList,CareTakerProfileList,UserChoices,UserSignup,UserEmailVerify,UserView,DoctorProfileUpdate,PatientProfileCreateUpdate,SponsorProfileUpdate,CaretakerProfileUpdate,DoctorReportsCRUD,SponsoridPatientProfileList,ContactUsC,ContactUsRD,SponsoridPatientProfileDelete,KetnyproductionCheckC,KetnyproductionCheckRD,UserUpdateUser,CreateAppointmentCheckoutSession,VerifyAppointmentCheckoutSession,CancelAppointmentCheckoutSession,CreatePublicServiceCheckoutSession,VerifyPublicServiceCheckoutSession
 
 urlpatterns = [
     path('verimed_countrycode/', VerimedCountrycode.as_view(), name='verimed_department_create'),
@@ -63,6 +63,8 @@ urlpatterns = [
     path("appointment-checkout/create/", CreateAppointmentCheckoutSession.as_view(), name="appointment-checkout-create"),
     path("appointment-checkout/verify/", VerifyAppointmentCheckoutSession.as_view(), name="appointment-checkout-verify"),
     path("appointment-checkout/cancel/", CancelAppointmentCheckoutSession.as_view(), name="appointment-checkout-cancel"),
+    path("public-service-checkout/create/", CreatePublicServiceCheckoutSession.as_view(), name="public-service-checkout-create"),
+    path("public-service-checkout/verify/", VerifyPublicServiceCheckoutSession.as_view(), name="public-service-checkout-verify"),
     path("success/", views.success, name="success"),
     path("cancel/", views.cancel, name="cancel"),
     path("stripe/webhook/", views.stripe_webhook, name="stripe-webhook"),
