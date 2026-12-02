@@ -2421,11 +2421,9 @@ class VerimedBookAppoinmentCreateUpdate(APIView):
                     f"<p>{'<br>'.join(confirm_details)}</p>" if confirm_details else ""
                 )
 
-                subject = "Your appointment is confirmed and updated in your VeriMED Portal."
+                subject = "Hello, There is a New Care Update Available in Your VeriMED Portal."
                 message = f"""
                     <p>Dear <strong>{html_escape(sponsorname)}</strong>,</p>
-
-                    <p>Your appointment is confirmed.</p>
 
                     {confirm_details_block}
 
